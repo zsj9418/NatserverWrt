@@ -7,26 +7,22 @@ echo "===== 构建目标确认 ====="
 echo "branch: $(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 echo "commit: $(git log -1 --format='%h %s' 2>/dev/null || echo unknown)"
 echo "kernel: $(grep -E '^KERNEL_PATCHVER' target/linux/qualcommax/Makefile 2>/dev/null || echo unknown)"
-
 # 1. 默认 LAN IP 改成 192.168.100.1
 sed -i 's/192\.168\.1\.1/192.168.100.1/g' package/base-files/files/bin/config_generate
 if ! grep -q '192\.168\.100\.1' package/base-files/files/bin/config_generate; then
   echo "ERROR: LAN 默认 IP 192.168.100.1 未生效" >&2; exit 1
 fi
-
 # 2. 默认主机名 -> NatserverWrt (顶栏侧边品牌等取 hostname)
 sed -i "s/hostname='[^']*'/hostname='NatserverWrt'/g" package/base-files/files/bin/config_generate
 if ! grep -q "hostname='NatserverWrt'" package/base-files/files/bin/config_generate; then
   echo "ERROR: hostname NatserverWrt 未生效" >&2; exit 1
 fi
-
 # 3. 固件名 -> NatserverWrt (CONFIG_VERSION_DIST 符号不存在, 改 version.mk 的兜底值;
 #    影响镜像文件名前缀 + DISTRIB_ID + openwrt_release 的 %D 显示)
 sed -i 's/\$(VERSION_DIST),OpenWrt)/$(VERSION_DIST),NatserverWrt)/' include/version.mk
 if ! grep -q '$(VERSION_DIST),NatserverWrt)' include/version.mk; then
   echo "ERROR: VERSION_DIST NatserverWrt 未生效" >&2; exit 1
 fi
-
 # 4. 固件版本描述 (LuCI 概览/登录窗口的 Firmware Version)
 if [ -f package/base-files/files/etc/openwrt_release ]; then
   echo "DISTRIB_DESCRIPTION='NatserverWrt snapshot + honk (RE-SS-01)'" >> package/base-files/files/etc/openwrt_release
@@ -34,7 +30,6 @@ fi
 
 # 4. 确认 honk feed 已就位 (diy-part1 加的是 kenzok8/openwrt-honk)
 ./scripts/feeds list | grep -E "^(honk|luci-app-honk|luci-app-honk-zh-cn|v2ray-geo)" || echo "WARN: honk 相关 feed 未列出, 请检查 diy-part1 是否生效"
-
 # 5. RE-SS-01 内核分区扩到 12M (照抄 istoreos 方案: HLOS12M GPT + U-Boot /big.html)
 #    只改 Device/jdcloud_re-ss-01 块, 不动 re-cs-02/re-cs-07/nn6000 的 6144k
 sed -i '/^define Device\/jdcloud_re-ss-01$/,/^endef$/s/KERNEL_SIZE := 6144k/KERNEL_SIZE := 12288k/' target/linux/qualcommax/image/ipq60xx.mk
@@ -47,7 +42,6 @@ if [ "$(grep -c 'KERNEL_SIZE := 12288k' target/linux/qualcommax/image/ipq60xx.mk
   exit 1
 fi
 echo "OK: RE-SS-01 KERNEL_SIZE := 12288k"
-
 # 6. 浏览器标签页标题 + 登录窗口大标题 (fanchmwrt 主题硬编码 FanchmWrt, 与 hostname 无关)
 sed -i 's|<title>FanchmWrt</title>|<title>NatserverWrt</title>|' package/fcm/luci-theme-fanchmwrt/ucode/template/themes/fanchmwrt/header.ut
 if ! grep -q '<title>NatserverWrt</title>' package/fcm/luci-theme-fanchmwrt/ucode/template/themes/fanchmwrt/header.ut; then
@@ -61,7 +55,6 @@ if grep -q "'FanchmWrt'" package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/res
   echo "ERROR: sysauth.js 仍残留 'FanchmWrt'" >&2; exit 1
 fi
 echo "OK: 标签页/登录窗口标题 -> NatserverWrt"
-
 # 7. 放开 GOTOOLCHAIN (26.05 线 run 43382238766 失败的直接原因)
 #    26.05 固定的 packages feed 只到 golang 1.26.3, 而 dae/daed 的 go.mod 写的是
 #    `go 1.27.0`, 加上 golang-package.mk 硬编码 GOTOOLCHAIN=local, 于是直接报:
@@ -84,7 +77,6 @@ else
   echo "WARN: golang-package.mk 里没有 GOTOOLCHAIN 设置 (go 默认 auto, 可接受)"
 fi
 echo "go 默认版本: $(grep -E '^GO_DEFAULT_VERSION' feeds/packages/lang/golang/golang-values.mk 2>/dev/null || echo unknown)"
-
 echo "diy-part2 done"
 #!/bin/bash
 sed -i 's/kmod-fs-ext4/kmod-fs-ext4 kmod-fs-ntfs3 kmod-fs-vfat ntfs3-mount kmod-nls-utf8 kmod-nls-cp936 kmod-nls-iso8859-1 ntfs-3g block-mount/' feeds/base/package/base-files/files/etc/config/fstab 2>/dev/null || true
@@ -101,8 +93,8 @@ if [ "$ACTION" = "add" ] && [ -n "$DEVPATH" ]; then
     mkdir -p "$mp"
     case "$fstype" in
         ntfs|ntfs-3g)
-            mount -t ntfs3 -o rw,relatime,uid=0,gid=0,iocharset=utf8 /dev/$dev "$mp" 2>/dev/null || \
-            ntfs-3g -o rw,relatime,uid=0,gid=0,iocharset=utf8 /dev/$dev "$mp" 2>/dev/null || \
+            mount -t ntfs3 -o rw,relatime,uid=0,gid=0,force,iocharset=utf8 /dev/$dev "$mp" 2>/dev/null || \
+            ntfs-3g -o rw,relatime,uid=0,gid=0,force,iocharset=utf8 /dev/$dev "$mp" 2>/dev/null || \
             mount -t ntfs -o rw,relatime,uid=0,gid=0,force,iocharset=utf8 /dev/$dev "$mp"
             ;;
         vfat|fat32|fat16)
