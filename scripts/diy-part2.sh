@@ -86,3 +86,49 @@ fi
 echo "go 默认版本: $(grep -E '^GO_DEFAULT_VERSION' feeds/packages/lang/golang/golang-values.mk 2>/dev/null || echo unknown)"
 
 echo "diy-part2 done"
+#!/bin/bash
+sed -i 's/kmod-fs-ext4/kmod-fs-ext4 kmod-fs-ntfs3 kmod-fs-vfat ntfs3-mount kmod-nls-utf8 kmod-nls-cp936 kmod-nls-iso8859-1 ntfs-3g block-mount/' feeds/base/package/base-files/files/etc/config/fstab 2>/dev/null || true
+mkdir -p files/etc/hotplug.d/block
+cat > files/etc/hotplug.d/block/10-mount << 'EOF'
+#!/bin/sh
+. /lib/functions.sh
+. /lib/functions/block.sh
+blkdev=$(dirname $DEVPATH)
+if [ "$ACTION" = "add" ] && [ -n "$DEVPATH" ]; then
+    dev=$(basename $DEVPATH)
+    fstype=$(block info /dev/$dev 2>/dev/null | grep -o 'TYPE="[^"]*"' | cut -d'"' -f2)
+    mp="/mnt/$dev"
+    mkdir -p "$mp"
+    case "$fstype" in
+        ntfs|ntfs-3g)
+            mount -t ntfs3 -o rw,relatime,uid=0,gid=0,iocharset=utf8 /dev/$dev "$mp" 2>/dev/null || \
+            ntfs-3g -o rw,relatime,uid=0,gid=0,iocharset=utf8 /dev/$dev "$mp" 2>/dev/null || \
+            mount -t ntfs -o rw,relatime,uid=0,gid=0,force,iocharset=utf8 /dev/$dev "$mp"
+            ;;
+        vfat|fat32|fat16)
+            mount -t vfat -o rw,relatime,uid=0,gid=0,iocharset=utf8,codepage=936 /dev/$dev "$mp"
+            ;;
+        exfat)
+            mount -t exfat -o rw,relatime,uid=0,gid=0,iocharset=utf8 /dev/$dev "$mp"
+            ;;
+        ext4|ext3|ext2)
+            mount -t $fstype -o rw,relatime /dev/$dev "$mp"
+            ;;
+    esac
+fi
+if [ "$ACTION" = "remove" ] && [ -n "$DEVPATH" ]; then
+    dev=$(basename $DEVPATH)
+    umount -l "/mnt/$dev" 2>/dev/null
+fi
+EOF
+chmod +x files/etc/hotplug.d/block/10-mount
+mkdir -p files/etc/config
+cat > files/etc/config/fstab << 'EOF'
+config global
+	option anon_swap '0'
+	option anon_mount '1'
+	option auto_swap '1'
+	option auto_mount '1'
+	option delay_root '5'
+	option check_fs '0'
+EOF
