@@ -26,6 +26,9 @@
 > - 布局：`0:HLOS` 12MiB、`0:HLOS_1` 12MiB（双槽都能放 12M 内核）、`rootfs` 2048MiB、`rootfs_1` 60MiB、`rootfs_data` 200MiB，无 plugin/log/swap 尾分区
 > - 写入：U-Boot 的 `/ptable.html` 上传此文件即可（只写主 GPT，CRC 有效）；分区偏移会变，**刷完必须重刷 factory.bin**。ART 仍为 p15、偏移不变，刷分区表和 factory.bin 都不会动它；保险起见可先备份 `dd if=/dev/mmcblk0p15 of=/tmp/art.bin bs=512`
 
+## 登录密码
+password
+
 ## 鸣谢
 
 fanchmwrt：[仓库链接](https://github.com/fanchmwrt/fanchmwrt-snapshot)
