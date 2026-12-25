@@ -215,4 +215,10 @@ for f in \
 done
 echo "OK: 追加定制文件全部就位"
 
+# unishare 三件套必须就位 (diy-part1 从 xcz-ns/OpenWrt-Packages 克隆)
+for d in package/luci-app-unishare package/unishare package/webdav2; do
+  [ -d "$d" ] || { echo "ERROR: $d 缺失 (diy-part1 克隆失败?)" >&2; exit 1; }
+done
+echo "OK: luci-app-unishare / unishare / webdav2 源码就位"
+
 echo "diy-part2 done"
