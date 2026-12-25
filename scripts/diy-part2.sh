@@ -7,22 +7,26 @@ echo "===== 构建目标确认 ====="
 echo "branch: $(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 echo "commit: $(git log -1 --format='%h %s' 2>/dev/null || echo unknown)"
 echo "kernel: $(grep -E '^KERNEL_PATCHVER' target/linux/qualcommax/Makefile 2>/dev/null || echo unknown)"
-# 1. 默认 LAN IP 改成 192.168.100.1
-sed -i 's/192\.168\.1\.1/192.168.100.1/g' package/base-files/files/bin/config_generate
-if ! grep -q '192\.168\.100\.1' package/base-files/files/bin/config_generate; then
-  echo "ERROR: LAN 默认 IP 192.168.100.1 未生效" >&2; exit 1
+
+# 1. 默认 LAN IP 改成 192.168.3.3
+sed -i 's/192\.168\.1\.1/192.168.3.3/g' package/base-files/files/bin/config_generate
+if ! grep -q '192\.168\.3\.3' package/base-files/files/bin/config_generate; then
+  echo "ERROR: LAN 默认 IP 192.168.3.3 未生效" >&2; exit 1
 fi
-# 2. 默认主机名 -> NatserverWrt (顶栏侧边品牌等取 hostname)
-sed -i "s/hostname='[^']*'/hostname='NatserverWrt'/g" package/base-files/files/bin/config_generate
-if ! grep -q "hostname='NatserverWrt'" package/base-files/files/bin/config_generate; then
-  echo "ERROR: hostname NatserverWrt 未生效" >&2; exit 1
+
+# 2. 默认主机名 -> RE-SS-01 (顶栏侧边品牌等取 hostname)
+sed -i "s/hostname='[^']*'/hostname='RE-SS-01'/g" package/base-files/files/bin/config_generate
+if ! grep -q "hostname='RE-SS-01'" package/base-files/files/bin/config_generate; then
+  echo "ERROR: hostname RE-SS-01 未生效" >&2; exit 1
 fi
+
 # 3. 固件名 -> NatserverWrt (CONFIG_VERSION_DIST 符号不存在, 改 version.mk 的兜底值;
 #    影响镜像文件名前缀 + DISTRIB_ID + openwrt_release 的 %D 显示)
 sed -i 's/\$(VERSION_DIST),OpenWrt)/$(VERSION_DIST),NatserverWrt)/' include/version.mk
 if ! grep -q '$(VERSION_DIST),NatserverWrt)' include/version.mk; then
   echo "ERROR: VERSION_DIST NatserverWrt 未生效" >&2; exit 1
 fi
+
 # 4. 固件版本描述 (LuCI 概览/登录窗口的 Firmware Version)
 if [ -f package/base-files/files/etc/openwrt_release ]; then
   echo "DISTRIB_DESCRIPTION='NatserverWrt snapshot + honk (RE-SS-01)'" >> package/base-files/files/etc/openwrt_release
@@ -30,6 +34,7 @@ fi
 
 # 4. 确认 honk feed 已就位 (diy-part1 加的是 kenzok8/openwrt-honk)
 ./scripts/feeds list | grep -E "^(honk|luci-app-honk|luci-app-honk-zh-cn|v2ray-geo)" || echo "WARN: honk 相关 feed 未列出, 请检查 diy-part1 是否生效"
+
 # 5. RE-SS-01 内核分区扩到 12M (照抄 istoreos 方案: HLOS12M GPT + U-Boot /big.html)
 #    只改 Device/jdcloud_re-ss-01 块, 不动 re-cs-02/re-cs-07/nn6000 的 6144k
 sed -i '/^define Device\/jdcloud_re-ss-01$/,/^endef$/s/KERNEL_SIZE := 6144k/KERNEL_SIZE := 12288k/' target/linux/qualcommax/image/ipq60xx.mk
@@ -42,6 +47,7 @@ if [ "$(grep -c 'KERNEL_SIZE := 12288k' target/linux/qualcommax/image/ipq60xx.mk
   exit 1
 fi
 echo "OK: RE-SS-01 KERNEL_SIZE := 12288k"
+
 # 6. 浏览器标签页标题 + 登录窗口大标题 (fanchmwrt 主题硬编码 FanchmWrt, 与 hostname 无关)
 sed -i 's|<title>FanchmWrt</title>|<title>NatserverWrt</title>|' package/fcm/luci-theme-fanchmwrt/ucode/template/themes/fanchmwrt/header.ut
 if ! grep -q '<title>NatserverWrt</title>' package/fcm/luci-theme-fanchmwrt/ucode/template/themes/fanchmwrt/header.ut; then
@@ -55,6 +61,7 @@ if grep -q "'FanchmWrt'" package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/res
   echo "ERROR: sysauth.js 仍残留 'FanchmWrt'" >&2; exit 1
 fi
 echo "OK: 标签页/登录窗口标题 -> NatserverWrt"
+
 # 7. 放开 GOTOOLCHAIN (26.05 线 run 43382238766 失败的直接原因)
 #    26.05 固定的 packages feed 只到 golang 1.26.3, 而 dae/daed 的 go.mod 写的是
 #    `go 1.27.0`, 加上 golang-package.mk 硬编码 GOTOOLCHAIN=local, 于是直接报:
@@ -77,50 +84,135 @@ else
   echo "WARN: golang-package.mk 里没有 GOTOOLCHAIN 设置 (go 默认 auto, 可接受)"
 fi
 echo "go 默认版本: $(grep -E '^GO_DEFAULT_VERSION' feeds/packages/lang/golang/golang-values.mk 2>/dev/null || echo unknown)"
-echo "diy-part2 done"
-#!/bin/bash
-sed -i 's/kmod-fs-ext4/kmod-fs-ext4 kmod-fs-ntfs3 kmod-fs-vfat ntfs3-mount kmod-nls-utf8 kmod-nls-cp936 kmod-nls-iso8859-1 ntfs-3g block-mount/' feeds/base/package/base-files/files/etc/config/fstab 2>/dev/null || true
-mkdir -p files/etc/hotplug.d/block
-cat > files/etc/hotplug.d/block/10-mount << 'EOF'
+
+# ============================================================
+# 8. 追加定制 (RE-SS-01): 空密码 / apk 官方源 / 新加坡时区 / NTFS(ntfs3) 挂载
+# ============================================================
+BF=package/base-files/files
+mkdir -p "$BF/etc/uci-defaults" "$BF/etc/apk/repositories.d" "$BF/etc/hotplug.d/block" \
+  || { echo "ERROR: 创建 base-files 目录失败" >&2; exit 1; }
+
+# --- 8a. root 密码强制为空 ---
+# 出厂 shadow 直接清空 root 密码; uci-defaults 兜底覆盖上游可能预设的默认密码
+if [ -f "$BF/etc/shadow" ]; then
+  sed -i 's|^root:[^:]*:|root::|' "$BF/etc/shadow"
+fi
+cat > "$BF/etc/uci-defaults/97-empty-root-password" <<'EOS'
 #!/bin/sh
-. /lib/functions.sh
-. /lib/functions/block.sh
-blkdev=$(dirname $DEVPATH)
-if [ "$ACTION" = "add" ] && [ -n "$DEVPATH" ]; then
-    dev=$(basename $DEVPATH)
-    fstype=$(block info /dev/$dev 2>/dev/null | grep -o 'TYPE="[^"]*"' | cut -d'"' -f2)
-    mp="/mnt/$dev"
-    mkdir -p "$mp"
-    case "$fstype" in
-        ntfs|ntfs-3g)
-            mount -t ntfs3 -o rw,relatime,uid=0,gid=0,force,iocharset=utf8 /dev/$dev "$mp" 2>/dev/null || \
-            ntfs-3g -o rw,relatime,uid=0,gid=0,force,iocharset=utf8 /dev/$dev "$mp" 2>/dev/null || \
-            mount -t ntfs -o rw,relatime,uid=0,gid=0,force,iocharset=utf8 /dev/$dev "$mp"
-            ;;
-        vfat|fat32|fat16)
-            mount -t vfat -o rw,relatime,uid=0,gid=0,iocharset=utf8,codepage=936 /dev/$dev "$mp"
-            ;;
-        exfat)
-            mount -t exfat -o rw,relatime,uid=0,gid=0,iocharset=utf8 /dev/$dev "$mp"
-            ;;
-        ext4|ext3|ext2)
-            mount -t $fstype -o rw,relatime /dev/$dev "$mp"
-            ;;
-    esac
+# 强制 root 空密码 (LuCI + SSH 均可空密码登录)
+passwd -d root 2>/dev/null || sed -i 's|^root:[^:]*:|root::|' /etc/shadow
+uci -q set dropbear.@dropbear[0].PasswordAuth='on'
+uci -q set dropbear.@dropbear[0].RootPasswordAuth='on'
+uci -q commit dropbear 2>/dev/null
+exit 0
+EOS
+chmod 755 "$BF/etc/uci-defaults/97-empty-root-password"
+echo "OK: root 空密码 uci-defaults 已写入"
+
+# --- 8b. apk 软件源 -> 官方 snapshot (aarch64_cortex-a53) ---
+cat > "$BF/etc/apk/repositories.d/distfeeds.list" <<'EOS'
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/base/packages.adb
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/luci/packages.adb
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/packages/packages.adb
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/routing/packages.adb
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/telephony/packages.adb
+EOS
+# 兜底: 开机时再写一次, 兼容 repositories.d 目录式与单文件式两种布局
+cat > "$BF/etc/uci-defaults/96-apk-repos" <<'EOS'
+#!/bin/sh
+if [ -d /etc/apk/repositories.d ]; then
+	F=/etc/apk/repositories.d/distfeeds.list
+elif [ -e /etc/apk/repositories ]; then
+	F=/etc/apk/repositories
+else
+	F=/etc/apk/repositories.d/distfeeds.list
 fi
-if [ "$ACTION" = "remove" ] && [ -n "$DEVPATH" ]; then
-    dev=$(basename $DEVPATH)
-    umount -l "/mnt/$dev" 2>/dev/null
+mkdir -p "$(dirname "$F")"
+cat > "$F" <<'REPOS'
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/base/packages.adb
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/luci/packages.adb
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/packages/packages.adb
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/routing/packages.adb
+https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/telephony/packages.adb
+REPOS
+exit 0
+EOS
+chmod 755 "$BF/etc/uci-defaults/96-apk-repos"
+echo "OK: apk 官方源已写入"
+
+# --- 8c. 时区 -> 新加坡 (Asia/Singapore, UTC+8) ---
+cat > "$BF/etc/uci-defaults/95-timezone-singapore" <<'EOS'
+#!/bin/sh
+uci -q set system.@system[0].zonename='Asia/Singapore'
+uci -q set system.@system[0].timezone='SGT-8'
+uci -q commit system 2>/dev/null
+exit 0
+EOS
+chmod 755 "$BF/etc/uci-defaults/95-timezone-singapore"
+echo "OK: 新加坡时区 uci-defaults 已写入"
+
+# --- 8d. NTFS 硬盘 -> ntfs3 固定参数挂载 (中文文件名 + 匿名可读写) ---
+cat > "$BF/etc/hotplug.d/block/50-ntfs3-mount" <<'EOS'
+#!/bin/sh
+# NTFS 分区统一用 ntfs3 驱动挂载:
+#   rw,relatime,uid=65534,gid=65534,force,iocharset=utf8
+# 解决中文文件名乱码 / 只读 / 权限问题
+[ "$ACTION" = "add" ] || exit 0
+case "$DEVNAME" in /dev/*) ;; *) exit 0 ;; esac
+
+fs=$(blkid -o value -s TYPE "$DEVNAME" 2>/dev/null)
+[ "$fs" = "ntfs" ] || [ "$fs" = "ntfs3" ] || exit 0
+
+OPTS="rw,relatime,uid=65534,gid=65534,force,iocharset=utf8"
+
+# 等 block-mount 自动挂载完成 (最多约 3s), 并记下它用的挂载点
+mnt=""
+i=0
+while [ "$i" -lt 3 ]; do
+	mnt=$(awk -v d="$DEVNAME" '$1==d {print $2; exit}' /proc/mounts 2>/dev/null)
+	[ -n "$mnt" ] && break
+	i=$((i + 1))
+	sleep 1
+done
+
+# 已挂载 -> 卸载后按参数重挂 (沿用原挂载点); 未挂载 -> 自建挂载点
+[ -n "$mnt" ] && umount "$mnt" 2>/dev/null
+if [ -z "$mnt" ]; then
+	label=$(blkid -o value -s LABEL "$DEVNAME" 2>/dev/null)
+	[ -n "$label" ] || label=$(basename "$DEVNAME")
+	mnt="/mnt/$label"
 fi
-EOF
-chmod +x files/etc/hotplug.d/block/10-mount
-mkdir -p files/etc/config
-cat > files/etc/config/fstab << 'EOF'
-config global
-	option anon_swap '0'
-	option anon_mount '1'
-	option auto_swap '1'
-	option auto_mount '1'
-	option delay_root '5'
-	option check_fs '0'
-EOF
+mkdir -p "$mnt"
+
+if mount -t ntfs3 -o "$OPTS" "$DEVNAME" "$mnt" 2>/dev/null; then
+	logger -t ntfs3 "mounted $DEVNAME -> $mnt ($OPTS)"
+else
+	logger -t ntfs3 "ntfs3 mount failed: $DEVNAME"
+fi
+exit 0
+EOS
+chmod 755 "$BF/etc/hotplug.d/block/50-ntfs3-mount"
+
+# 官方默认 anon_mount=0 (不自动挂 U 盘), 打开它
+cat > "$BF/etc/uci-defaults/94-anon-mount" <<'EOS'
+#!/bin/sh
+uci -q set fstab.@global[0].anon_mount='1'
+uci -q commit fstab 2>/dev/null
+exit 0
+EOS
+chmod 755 "$BF/etc/uci-defaults/94-anon-mount"
+echo "OK: NTFS(ntfs3) 挂载脚本 + 自动挂载已写入"
+
+# 校验落盘
+for f in \
+  "$BF/etc/uci-defaults/97-empty-root-password" \
+  "$BF/etc/uci-defaults/96-apk-repos" \
+  "$BF/etc/uci-defaults/95-timezone-singapore" \
+  "$BF/etc/uci-defaults/94-anon-mount" \
+  "$BF/etc/hotplug.d/block/50-ntfs3-mount" \
+  "$BF/etc/apk/repositories.d/distfeeds.list" ; do
+  [ -f "$f" ] || { echo "ERROR: $f 缺失" >&2; exit 1; }
+done
+echo "OK: 追加定制文件全部就位"
+
+echo "diy-part2 done"
