@@ -3,11 +3,23 @@
 # 工作流调用位置: openwrt/ 目录下
 set -e
 
-# kenzok8 的 honk 源 (2026-11 仍在日更): honk = dae 的 Rust 重写版, eBPF 内核态分流,
-# 核心自带 doona Web 面板。提供: honk(预编译 aarch64 核心) + luci-app-honk(+zh-cn 翻译)
-# 2026-11-17 起取代 kenzok8/openwrt-daede (dae + daed + luci-app-daede), daed 已停更
-if ! grep -q "openwrt-honk" feeds.conf.default; then
-  echo 'src-git honk https://github.com/kenzok8/openwrt-honk.git' >> feeds.conf.default
+# honk = dae 的 Rust 重写版 (eBPF 内核态分流), 核心自带 doona Web 面板。
+# 来源: kenzok8/small —— kenzok8 的官方汇总源, 内含 honk(预编译 aarch64 核心)
+#       + luci-app-honk(面板, zh-cn 翻译已随包内置)。
+# 只把这两个目录拷进 package/, 不整仓做 src-git feed: small 有 60+ 个代理包
+# (dae/daed/mihomo/passwall/openclash/sing-box...), 整仓引入会拖慢 feeds install,
+# 还可能带来同名冲突或坏 Makefile (此前 kzsmall 源就因坏 Makefile 让 feeds install
+# 直接报 "please fix .../Makefile" 失败)。
+# 注意: kenzok8/openwrt-honk 源与 small 提供同名 honk/luci-app-honk 包, 二者只能取其一,
+# 这里统一改用 small (honk 核心仍从 openwrt-honk 的 release 资产下载, 是同一份二进制)。
+if [ ! -d package/honk ] || [ ! -d package/luci-app-honk ]; then
+  rm -rf /tmp/small-src
+  if git clone --depth 1 https://github.com/kenzok8/small.git /tmp/small-src; then
+    cp -r /tmp/small-src/honk /tmp/small-src/luci-app-honk package/
+    rm -rf /tmp/small-src
+  else
+    echo "WARN: 拉取 kenzok8/small (honk) 失败 (网络?), 会在 diy-part2 检查时报错"
+  fi
 fi
 
 # luci-app-unishare: kenzok8/openwrt-packages、small、litte、coolsnowwolf、immortalwrt 里都没有。
