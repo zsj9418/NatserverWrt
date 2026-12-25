@@ -10,10 +10,18 @@ if ! grep -q "openwrt-honk" feeds.conf.default; then
   echo 'src-git honk https://github.com/kenzok8/openwrt-honk.git' >> feeds.conf.default
 fi
 
-# kenzok8 包合集: 提供 luci-app-unishare 等插件。放在最后, 与官方 feed 同名包冲突时
-# 官方 feed 优先 (feeds 谁在前谁生效), 这里只补齐官方没有的插件。
-if ! grep -q "kenzok8/openwrt-packages" feeds.conf.default; then
-  echo 'src-git kzsmall https://github.com/kenzok8/openwrt-packages.git' >> feeds.conf.default
+# luci-app-unishare: kenzok8/openwrt-packages、small、litte、coolsnowwolf、immortalwrt 里都没有。
+# 真正来源是 xcz-ns/OpenWrt-Packages (jjm2473 的 iStoreOS 系), 取 24.10 分支的 3 个目录
+# 直接放进 package/ (不整仓做 feed, 避免引入无关包与同名冲突):
+#   luci-app-unishare (LuCI 页, Lua) + unishare (核心) + webdav2 (Go, unishare 依赖)
+if [ ! -d package/luci-app-unishare ]; then
+  rm -rf /tmp/unishare-src
+  if git clone --depth 1 -b 24.10 https://github.com/xcz-ns/OpenWrt-Packages.git /tmp/unishare-src; then
+    cp -r /tmp/unishare-src/luci-app-unishare /tmp/unishare-src/unishare /tmp/unishare-src/webdav2 package/
+    rm -rf /tmp/unishare-src
+  else
+    echo "WARN: 拉取 luci-app-unishare 失败 (网络?), 会在 diy-part2 检查时报错"
+  fi
 fi
 
 cat feeds.conf.default
