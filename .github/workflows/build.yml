@@ -119,7 +119,7 @@ jobs:
         echo "===== 内核 patchver (26.11 应为 6.18) ====="
         grep -E '^KERNEL_PATCHVER' openwrt/target/linux/qualcommax/Makefile
 
-    - name: 自定义 feeds (diy-part1, 加 honk 源)
+    - name: 自定义 feeds (diy-part1, 加 kenzok8/small 的 honk)
       run: |
         chmod +x $DIY_P1_SH
         cd openwrt
@@ -155,6 +155,7 @@ jobs:
         # 换了引擎: honk 取代 dae/daed, 这三项是本次改动的核心
         check "^CONFIG_PACKAGE_honk=y"
         check "^CONFIG_PACKAGE_luci-app-honk=y"
+        check "^CONFIG_PACKAGE_ip-full=y"
         check "^CONFIG_PACKAGE_kmod-nft-queue=y"
         # 旧引擎必须彻底不在, 否则两个 eBPF 程序抢同一批 hook
         if grep -qE "^CONFIG_PACKAGE_(dae|daed|luci-app-daede)=y" .config; then
@@ -176,6 +177,10 @@ jobs:
         check "^CONFIG_PACKAGE_block-mount=y"
         check "^CONFIG_PACKAGE_kmod-usb-storage=y"
         check "^CONFIG_PACKAGE_zoneinfo-asia=y"
+        # honk 源码 (diy-part1 从 kenzok8/small 复制)
+        for d in package/honk package/luci-app-honk; do
+          if [ -d "$d" ]; then echo "OK: $d"; else echo "FAIL: $d 缺失"; fail=1; fi
+        done
         # unishare 三件套源码 (diy-part1 克隆)
         for d in package/luci-app-unishare package/unishare package/webdav2; do
           if [ -d "$d" ]; then echo "OK: $d"; else echo "FAIL: $d 缺失"; fail=1; fi
@@ -252,14 +257,15 @@ jobs:
 
           ## 本次更新
 
-          - **代理引擎换血**: 移除 dae / daed / luci-app-daede, 改为 honk 2026.11.12 + luci-app-honk
+          - **代理引擎换血**: 移除 dae / daed / luci-app-daede, 改为 honk 2026.12.24 + luci-app-honk (源: kenzok8/small)
             - honk 走 eBPF 内核态分流, 直连流量几乎零开销, 比 dae 更省内存
             - 核心自带 doona Web 面板 (`/usr/share/doona`), 支持订阅、节点分组、路由与 DNS 可视化调试
             - LuCI 页面支持订阅导入 / 粘贴节点 / 直接导入旧 dae 配置
           - **内核侧不变**: `CONFIG_DEBUG_INFO_BTF=y`, 运行时 `/sys/kernel/btf/vmlinux` 直接做 CO-RE 重定位
           - **依赖补齐**: kmod-nft-queue、kmod-sched-bpf、kmod-veth、sqlite3-cli、coreutils-stat、usign、jsonfilter、v2ray-geoip/geosite
           - **分区不变**: RE-SS-01 内核分区 12 MiB (KERNEL_SIZE 12288k), rootfs 300 MiB
-          - **定制不变**: LAN 192.168.100.1、主机名 NatserverWrt、dnsmasq-full
+          - **2026-12 追加**: UniShare 网络共享 (Samba+WebDAV)、openssh-sftp-server、NTFS(ntfs3) 中文名挂载、apk 官方源、root 空密码、新加坡时区
+          - **基础定制**: LAN 192.168.3.3、主机名 RE-SS-01、dnsmasq-full
 
           ## 刷机说明
 
