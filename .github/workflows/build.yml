@@ -166,6 +166,28 @@ jobs:
         check "^CONFIG_PACKAGE_kmod-veth=y"
         check "^CONFIG_PACKAGE_v2ray-geoip=y"
         check "^CONFIG_KERNEL_CGROUPS=y"
+        # ===== 2026-12 追加定制 =====
+        check "^CONFIG_PACKAGE_openssh-sftp-server=y"
+        check "^CONFIG_PACKAGE_luci-app-unishare=y"
+        check "^CONFIG_PACKAGE_kmod-fs-ntfs3=y"
+        check "^CONFIG_PACKAGE_block-mount=y"
+        check "^CONFIG_PACKAGE_kmod-usb-storage=y"
+        check "^CONFIG_PACKAGE_zoneinfo-asia=y"
+        # diy-part2 落盘的自定义文件必须都在
+        for f in \
+          package/base-files/files/etc/uci-defaults/97-empty-root-password \
+          package/base-files/files/etc/uci-defaults/96-apk-repos \
+          package/base-files/files/etc/uci-defaults/95-timezone-singapore \
+          package/base-files/files/etc/uci-defaults/94-anon-mount \
+          package/base-files/files/etc/hotplug.d/block/50-ntfs3-mount \
+          package/base-files/files/etc/apk/repositories.d/distfeeds.list ; do
+          if [ -f "$f" ]; then echo "OK: $f"; else echo "FAIL: $f 缺失"; fail=1; fi
+        done
+        # LAN IP / hostname 已改
+        grep -q '192\.168\.3\.3' package/base-files/files/bin/config_generate \
+          && echo "OK: LAN 192.168.3.3" || { echo "FAIL: LAN IP 未改成 192.168.3.3"; fail=1; }
+        grep -q "hostname='RE-SS-01'" package/base-files/files/bin/config_generate \
+          && echo "OK: hostname RE-SS-01" || { echo "FAIL: hostname 未改成 RE-SS-01"; fail=1; }
         # RE-SS-01 必须是 12M 内核分区 (diy-part2 打的 HLOS12M 补丁), 否则 FIT 超限
         if sed -n '/^define Device\/jdcloud_re-ss-01$/,/^endef$/p' target/linux/qualcommax/image/ipq60xx.mk | grep -q 'KERNEL_SIZE := 12288k'; then
           echo "OK: RE-SS-01 KERNEL_SIZE := 12288k"
