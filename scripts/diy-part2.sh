@@ -32,8 +32,11 @@ if [ -f package/base-files/files/etc/openwrt_release ]; then
   echo "DISTRIB_DESCRIPTION='NatserverWrt snapshot + honk (RE-SS-01)'" >> package/base-files/files/etc/openwrt_release
 fi
 
-# 4. 确认 honk feed 已就位 (diy-part1 加的是 kenzok8/openwrt-honk)
-./scripts/feeds list | grep -E "^(honk|luci-app-honk|luci-app-honk-zh-cn|v2ray-geo)" || echo "WARN: honk 相关 feed 未列出, 请检查 diy-part1 是否生效"
+# 4. 确认 honk 源码已就位 (diy-part1 从 kenzok8/small 复制 honk + luci-app-honk 到 package/)
+for d in package/honk package/luci-app-honk; do
+  [ -d "$d" ] || { echo "ERROR: $d 缺失 (diy-part1 从 kenzok8/small 复制失败?)" >&2; exit 1; }
+done
+echo "OK: honk / luci-app-honk 源码就位 (来源 kenzok8/small)"
 
 # 5. RE-SS-01 内核分区扩到 12M (照抄 istoreos 方案: HLOS12M GPT + U-Boot /big.html)
 #    只改 Device/jdcloud_re-ss-01 块, 不动 re-cs-02/re-cs-07/nn6000 的 6144k
