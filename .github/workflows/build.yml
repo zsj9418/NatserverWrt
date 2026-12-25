@@ -169,10 +169,17 @@ jobs:
         # ===== 2026-12 追加定制 =====
         check "^CONFIG_PACKAGE_openssh-sftp-server=y"
         check "^CONFIG_PACKAGE_luci-app-unishare=y"
+        check "^CONFIG_PACKAGE_unishare=y"
+        check "^CONFIG_PACKAGE_webdav2=y"
+        check "^CONFIG_PACKAGE_luci-compat=y"
         check "^CONFIG_PACKAGE_kmod-fs-ntfs3=y"
         check "^CONFIG_PACKAGE_block-mount=y"
         check "^CONFIG_PACKAGE_kmod-usb-storage=y"
         check "^CONFIG_PACKAGE_zoneinfo-asia=y"
+        # unishare 三件套源码 (diy-part1 克隆)
+        for d in package/luci-app-unishare package/unishare package/webdav2; do
+          if [ -d "$d" ]; then echo "OK: $d"; else echo "FAIL: $d 缺失"; fail=1; fi
+        done
         # diy-part2 落盘的自定义文件必须都在
         for f in \
           package/base-files/files/etc/uci-defaults/97-empty-root-password \
