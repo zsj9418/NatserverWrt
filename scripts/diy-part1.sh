@@ -46,4 +46,37 @@ if [ "${ENABLE_NSS:-1}" = "1" ]; then
   fi
 fi
 
+# Docker 面板 (可选, 由 workflow_dispatch 的 enable_dockerman 开关控制)。
+# Docker 引擎/CLI 来自官方 packages feed (feeds install -a 已带入), 这里只补 LuCI 侧:
+#   - luci-app-dockerman: 面板 (来源 lisaac, 原作者, 仍在维护)
+#   - luci-lib-docker   : Docker Engine API 库 (luci-app-dockerman 依赖)
+# 二者都是纯 LuCI 包 (LUCI_PKGARCH:=all, 支持 aarch64), 直接复制目录进 package/,
+# 不整仓做 feed。注意 luci-app-dockerman 还依赖 luci-compat / luci-lib-ip /
+# ttyd / docker / dockerd, 这些由 Makefile 的 LUCI_DEPENDS 自动解析。
+DOCKER_ON=0
+case "$(echo "${ENABLE_DOCKERMAN:-0}" | tr 'A-Z' 'a-z')" in 1|true|yes|on) DOCKER_ON=1;; esac
+if [ "$DOCKER_ON" = "1" ]; then
+  if [ ! -d package/luci-app-dockerman ]; then
+    rm -rf /tmp/dockerman-src
+    if git clone --depth 1 https://github.com/lisaac/luci-app-dockerman.git /tmp/dockerman-src; then
+      cp -r /tmp/dockerman-src/applications/luci-app-dockerman package/
+      rm -rf /tmp/dockerman-src
+    else
+      echo "WARN: 拉取 luci-app-dockerman 失败 (网络?), 会在 diy-part2 检查时报错"
+    fi
+  fi
+  if [ ! -d package/luci-lib-docker ]; then
+    rm -rf /tmp/lld-src
+    if git clone --depth 1 https://github.com/lisaac/luci-lib-docker.git /tmp/lld-src; then
+      cp -r /tmp/lld-src/collections/luci-lib-docker package/
+      rm -rf /tmp/lld-src
+    else
+      echo "WARN: 拉取 luci-lib-docker 失败 (网络?), 会在 diy-part2 检查时报错"
+    fi
+  fi
+  echo "OK: luci-app-dockerman / luci-lib-docker 源码已复制进 package/"
+else
+  echo "SKIP: Docker 未勾选 (enable_dockerman), 不拉取 docker 面板"
+fi
+
 cat feeds.conf.default
