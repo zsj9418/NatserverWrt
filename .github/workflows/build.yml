@@ -1,12 +1,18 @@
 name: Build FanchmWrt RE-SS-01 (26.11) + honk
 
 on:
-  # 手动触发 (仅测试/紧急用); 正常只由 schedule 在上游有更新时自动构建
+  # 手动触发; 勾选 enable_dockerman 可额外把 Docker 引擎 + luci-app-dockerman 编进固件。
+  # 正常只由 schedule 在上游有更新时自动构建 —— schedule 永远不含 Docker。
   workflow_dispatch:
+    inputs:
+      enable_dockerman:
+        description: '把 Docker 引擎 (dockerd) + luci-app-dockerman 编进固件 (体积/编译时间明显增加, 根分区扩到 1G)'
+        type: boolean
+        default: false
   # 每天检查一次上游是否有新提交 (UTC 00:20 = 北京 08:20); 无更新时 check 直接跳过, 不会构建
   # 本仓库 push 不触发任何构建; 构建时自动克隆上游最新源码 (同步在构建内完成)
-  schedule:
-    - cron: '20 0 * * *'
+ # schedule:
+  #  - cron: '20 0 * * *'
   # 构建成功自动创建 Release, tag 形如 v20260925-abc1234 (日期+上游短SHA, 同上游版本自动去重)
 
 env:
@@ -76,6 +82,10 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+
+    env:
+      # Docker 手动开关: 只有 workflow_dispatch 勾了 enable_dockerman 才有值, 其它事件为空(=关闭)
+      ENABLE_DOCKERMAN: ${{ inputs.enable_dockerman }}
 
     steps:
     - name: Checkout 本仓库(工作流+配置)
@@ -152,9 +162,17 @@ jobs:
         # 把 config 目录的完整 .config 拷进去并展开 (先删掉旧链接/文件避免 same file 报错)
         rm -f .config
         cp ../$CONFIG_FILE .config
+        # Docker 手动开关: 勾选时把 docker 配置片段追加到 .config 末尾 (同名符号后者生效)
+        case "$(echo "${ENABLE_DOCKERMAN:-0}" | tr 'A-Z' 'a-z')" in
+          1|true|yes|on)
+            echo "===== 追加 Docker 配置片段 (config/re-ss-01-docker.config) ====="
+            cat ../config/re-ss-01-docker.config >> .config ;;
+          *)
+            echo "===== Docker 未勾选, 使用纯 honk 配置 =====" ;;
+        esac
         make defconfig
         echo "===== 生效的关键配置 ====="
-        grep -E "jdcloud_re-ss-01|TARGET_qualcommax|BPF_TOOLCHAIN|DEVEL=|PACKAGE_(honk|luci-app-honk|luci-i18n-honk)|KERNEL_DEBUG_INFO|KERNEL_BPF_EVENTS|KERNEL_XDP_SOCKETS|v2ray-geo|kmod-sched-bpf|kmod-veth|kmod-nft-queue" .config || true
+        grep -E "jdcloud_re-ss-01|TARGET_qualcommax|BPF_TOOLCHAIN|DEVEL=|PACKAGE_(honk|luci-app-honk|luci-i18n-honk)|KERNEL_DEBUG_INFO|KERNEL_BPF_EVENTS|KERNEL_XDP_SOCKETS|v2ray-geo|kmod-sched-bpf|kmod-veth|kmod-nft-queue|ROOTFS_PARTSIZE|PACKAGE_(dockerd|docker|containerd|luci-app-dockerman|luci-lib-docker)|KERNEL_(CGROUPS|NAMESPACES|NET_NS|MEMCG|SECCOMP|POSIX_MQUEUE)" .config || true
         echo "===== 主机 clang (BPF_TOOLCHAIN_HOST 要 >=15) ====="
         which clang llc opt llvm-strip; clang --version | head -2
         echo "===== defconfig 后硬检查 (任一失败立即退出, 不浪费编译时间) ====="
@@ -213,6 +231,39 @@ jobs:
         else
           echo "SKIP: ENABLE_NSS != 1, 本次为纯 honk 固件"
         fi
+        # ===== Docker (workflow_dispatch 勾选 enable_dockerman 时) =====
+        case "$(echo "${ENABLE_DOCKERMAN:-0}" | tr 'A-Z' 'a-z')" in
+          1|true|yes|on)
+            echo "----- Docker 校验 -----"
+            check "^CONFIG_PACKAGE_dockerd=y"
+            check "^CONFIG_PACKAGE_docker=y"
+            check "^CONFIG_PACKAGE_containerd=y"
+            check "^CONFIG_PACKAGE_runc=y"
+            check "^CONFIG_PACKAGE_luci-app-dockerman=y"
+            check "^CONFIG_PACKAGE_luci-lib-docker=y"
+            check "^CONFIG_PACKAGE_ttyd=y"
+            # 容器能起来的核心内核符号
+            check "^CONFIG_KERNEL_CGROUPS=y"
+            check "^CONFIG_KERNEL_NAMESPACES=y"
+            check "^CONFIG_KERNEL_NET_NS=y"
+            check "^CONFIG_KERNEL_PID_NS=y"
+            check "^CONFIG_KERNEL_MEMCG=y"
+            check "^CONFIG_KERNEL_BLK_CGROUP=y"
+            check "^CONFIG_KERNEL_CGROUP_PIDS=y"
+            check "^CONFIG_KERNEL_SECCOMP=y"
+            check "^CONFIG_KERNEL_SECCOMP_FILTER=y"
+            check "^CONFIG_KERNEL_POSIX_MQUEUE=y"
+            # 根分区扩容 (Docker 引擎 ~180MB + 镜像)
+            check "^CONFIG_TARGET_ROOTFS_PARTSIZE=1024"
+            # 面板源码 (diy-part1 从 lisaac 克隆)
+            for d in package/luci-app-dockerman package/luci-lib-docker; do
+              if [ -d "$d" ]; then echo "OK: $d"; else echo "FAIL: $d 缺失"; fail=1; fi
+            done
+            ;;
+          *)
+            echo "SKIP: Docker 未勾选 (workflow_dispatch 的 enable_dockerman), 本次不含 docker"
+            ;;
+        esac
         # diy-part2 落盘的自定义文件必须都在
         for f in \
           package/base-files/files/etc/uci-defaults/97-empty-root-password \
@@ -277,6 +328,11 @@ jobs:
           cp -v bin/targets/qualcommax/ipq60xx/config.buildinfo "../firmware/${PREFIX}-config.buildinfo" || true
         # honk 相关 apk (honk-<ver>.apk / luci-app-honk-*.apk / v2ray-geo*.apk)
         find bin/packages/ -type f \( -name "honk-*" -o -name "luci-app-honk-*" -o -name "luci-i18n-honk-*" -o -name "v2ray-geo*" \) 2>/dev/null -exec cp -v {} ../firmware/ \; || true
+        # Docker 相关 apk (仅勾选时; 便于单独补装/换版本)
+        case "$(echo "${ENABLE_DOCKERMAN:-0}" | tr 'A-Z' 'a-z')" in
+          1|true|yes|on)
+            find bin/packages/ -type f \( -name "dockerd-*" -o -name "docker-*.apk" -o -name "containerd-*" -o -name "runc-*" -o -name "tini-*" -o -name "luci-app-dockerman-*" -o -name "luci-lib-docker-*" \) 2>/dev/null -exec cp -v {} ../firmware/ \; || true ;;
+        esac
         ls -lh ../firmware/
 
     - name: 上传固件到 Artifact
@@ -314,6 +370,7 @@ jobs:
           - **2026-12 追加**: UniShare 网络共享 (Samba+WebDAV)、openssh-sftp-server、NTFS(ntfs3) 中文名挂载、apk 官方源、root 空密码、新加坡时区
           - **第三方源**: 预置 dllkids 源 (down.dllkids.xyz, 25.12/aarch64_cortex-a53) + ECDSA 公钥, 刷完机在「软件包」里刷新即可直接装, 无需再跑一键脚本
           - **NSS 加速 (可开)**: 移植 Qualcomm NSS Wi-Fi 数据面卸载 (源: openwrt-ppe-nss); 有线侧的 PPE 硬件卸载随内核 6.18 已自带。**默认关闭** (`nss-wifi.general.offload=0`), 与 honk 共存优先; 要硬件加速时 `uci set nss-wifi.general.offload='1'` 并重启 —— 注意此时 honk 对被卸载的流失效 (架构互斥)
+          - **Docker (本次构建: ${{ inputs.enable_dockerman && '已包含' || '未包含' }})**: 勾选 `enable_dockerman` 时编入 Docker 引擎 (dockerd/containerd/runc) + `luci-app-dockerman` 面板; 根分区扩到 1G, 数据目录 `/opt/docker`, 默认不自动启动 (LuCI「Docker」页手动启停)。注意: Docker 网络与 honk 透明代理可能有交集, 建议二者不要同时对同一流量生效
           - **基础定制**: LAN 192.168.3.3、主机名 RE-SS-01、dnsmasq-full
 
           ## 刷机说明
