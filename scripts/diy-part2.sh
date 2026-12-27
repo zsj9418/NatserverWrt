@@ -374,4 +374,66 @@ else
   echo "SKIP: ENABLE_NSS != 1, 跳过 NSS 移植 (honk 固件不受影响)"
 fi
 
+# ============================================================
+# 10. Docker (dockerd + luci-app-dockerman) —— 仅 enable_dockerman 勾选时
+# ============================================================
+# 包与内核符号由 config/re-ss-01-docker.config 追加到 .config (见 build.yml);
+# 这里只做「首次开机配置」+ 源码落盘校验。
+# 关键兼容处理:
+#   - 内置在固件里的包不会跑 postinst, 故 luci-app-dockerman 的 uci 配置
+#     (dockerd.dockerman.*) 与 dockerd 的全局配置在此用 uci-defaults 补上;
+#   - 数据目录用 dockerd init 的默认 /opt/docker (eMMC 的 overlay, 持久);
+#   - 默认不自动启动 dockerd (512M 内存机器省着点), 由用户在 LuCI 手动启停。
+DOCKER_ON=0
+case "$(echo "${ENABLE_DOCKERMAN:-0}" | tr 'A-Z' 'a-z')" in 1|true|yes|on) DOCKER_ON=1;; esac
+if [ "$DOCKER_ON" = "1" ]; then
+  echo "===== 写入 Docker 首次开机配置 ====="
+  cat > "$BF/etc/uci-defaults/90-docker-setup" <<'EOS'
+#!/bin/sh
+# Docker 首次开机配置
+# 复刻 dockerd init 默认 + luci-app-dockerman 的 postinst (内置包不跑 postinst)
+
+# 1) 数据目录 (dockerd init 默认 /opt/docker, 落在 eMMC 的 overlay 上, 持久)
+mkdir -p /opt/docker
+# 若 /opt 落在 tmpfs(内存) 给出提示 —— 真实使用请把 eMMC/USB 分区挂到 /opt
+if grep -qE '[[:space:]]/opt[[:space:]].*[[:space:]]tmpfs[[:space:]]' /proc/mounts 2>/dev/null; then
+	logger -t docker "WARN: /opt 在 tmpfs(内存) 上, Docker 数据不持久; 请挂载外部存储到 /opt"
+fi
+
+# 2) dockerd 全局配置 (uci -> /tmp/dockerd/daemon.json, 由 init 生成)
+touch /etc/config/dockerd
+uci -q set dockerd.globals.data_root='/opt/docker'
+uci -q set dockerd.globals.storage_driver='overlay2'
+uci -q set dockerd.globals.iptables='1'
+uci -q set dockerd.globals.log_level='warn'
+
+# 3) luci-app-dockerman 面板所需 uci 段 (复刻其 postinst)
+uci -q set dockerd.dockerman=dockerman
+uci -q set dockerd.dockerman.socket_path='/var/run/docker.sock'
+uci -q set dockerd.dockerman.status_path='/tmp/.docker_action_status'
+uci -q set dockerd.dockerman.debug='false'
+uci -q set dockerd.dockerman.debug_path='/tmp/.docker_debug'
+uci -q set dockerd.dockerman.remote_port='2375'
+uci -q set dockerd.dockerman.remote_endpoint='0'
+uci -q del_list dockerd.dockerman.ac_allowed_interface='br-lan' 2>/dev/null
+uci -q add_list dockerd.dockerman.ac_allowed_interface='br-lan'
+uci -q commit dockerd 2>/dev/null
+
+# 4) 默认不自动启动 dockerd (省内存)。需要时在 LuCI「Docker」页点启动, 或:
+#      /etc/init.d/dockerd enable && /etc/init.d/dockerd start
+exit 0
+EOS
+  chmod 755 "$BF/etc/uci-defaults/90-docker-setup"
+  echo "OK: Docker 首次开机配置 (90-docker-setup) 已写入"
+
+  # 源码落盘校验 (diy-part1 从 lisaac 克隆)
+  for d in package/luci-app-dockerman package/luci-lib-docker; do
+    [ -d "$d" ] || { echo "ERROR: $d 缺失 (diy-part1 克隆失败?)" >&2; exit 1; }
+  done
+  [ -f "$BF/etc/uci-defaults/90-docker-setup" ] || { echo "ERROR: 90-docker-setup 缺失" >&2; exit 1; }
+  echo "OK: Docker 面板源码 + uci-defaults 就位"
+else
+  echo "SKIP: Docker 未勾选 (enable_dockerman), 不加 docker 包与配置"
+fi
+
 echo "diy-part2 done"
