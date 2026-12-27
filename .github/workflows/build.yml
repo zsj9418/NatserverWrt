@@ -17,6 +17,15 @@ env:
   DIY_P1_SH: scripts/diy-part1.sh
   DIY_P2_SH: scripts/diy-part2.sh
   TZ: Asia/Shanghai
+  # ===== 固件命名 (版本号 + 编译日期 + 设备型号) =====
+  # 想发新版本只改 FW_VERSION; 它会体现在 固件文件名 / Release 标题 / 内置版本描述 里
+  # 命名格式: <FW_NAME>-<DEVICE>-v<FW_VERSION>-<编译日期YYYYMMDD><原后缀>
+  #   例: NatserverWrt-RE-SS-01-v1.0-20261227-squashfs-sysupgrade.bin
+  FW_VERSION: "1.0"
+  FW_NAME: NatserverWrt
+  DEVICE: RE-SS-01
+  # NSS (Qualcomm NSS) Wi-Fi 数据面卸载移植开关: =1 移植 (源树 openwrt-ppe-nss), =0 跳过
+  ENABLE_NSS: "1"
 
 permissions:
   contents: write
@@ -29,6 +38,7 @@ jobs:
       build: ${{ steps.check.outputs.build }}
       upstream: ${{ steps.check.outputs.upstream }}
       tag: ${{ steps.check.outputs.tag }}
+      date: ${{ steps.check.outputs.date }}
     steps:
     - name: 检查上游更新
       id: check
@@ -38,7 +48,9 @@ jobs:
         set -eu
         UP=$(git ls-remote "$REPO_URL" "refs/heads/$REPO_BRANCH" | head -1 | cut -f1)
         SHORT="${UP:0:7}"
-        TAG="v$(date -u +%Y%m%d)-${SHORT}"
+        DATE=$(date -u +%Y%m%d)
+        # tag 带 版本号+日期+上游短SHA: 便于人看, 又靠短SHA保证同一上游只发一次
+        TAG="v${FW_VERSION}-${DATE}-${SHORT}"
         BUILD=true
         if [ "${{ github.event_name }}" = "schedule" ]; then
           # 比对 tag+标题+说明里是否已含上游短SHA (v1.0 是旧式tag, SHA在说明里, 所以查body)
@@ -51,8 +63,9 @@ jobs:
         fi
         echo "upstream=$UP" >> "$GITHUB_OUTPUT"
         echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "date=$DATE" >> "$GITHUB_OUTPUT"
         echo "build=$BUILD" >> "$GITHUB_OUTPUT"
-        echo "build=$BUILD tag=$TAG upstream=$UP"
+        echo "build=$BUILD tag=$TAG date=$DATE upstream=$UP"
 
   build:
     needs: check
@@ -185,14 +198,33 @@ jobs:
         for d in package/luci-app-unishare package/unishare package/webdav2; do
           if [ -d "$d" ]; then echo "OK: $d"; else echo "FAIL: $d 缺失"; fail=1; fi
         done
+        # ===== NSS 移植 (ENABLE_NSS=1 时) =====
+        if [ "${ENABLE_NSS:-1}" = "1" ]; then
+          for d in package/kernel/nss-wifi-drv package/kernel/mac80211/patches/nss-wifi; do
+            if [ -d "$d" ]; then echo "OK: $d"; else echo "FAIL: $d 缺失"; fail=1; fi
+          done
+          f=target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq6018-nss.dtsi
+          if [ -f "$f" ]; then echo "OK: $f"; else echo "FAIL: $f 缺失"; fail=1; fi
+          grep -q 'ipq6018-nss.dtsi' target/linux/qualcommax/dts/ipq6000-re-ss-01.dts \
+            && echo "OK: RE-SS-01 dts 引用 ipq6018-nss.dtsi" \
+            || { echo "FAIL: RE-SS-01 dts 未引用 ipq6018-nss.dtsi"; fail=1; }
+          check "^CONFIG_PACKAGE_kmod-nss-wifi-drv=y"
+          check "^CONFIG_ATH11K_NSS_WIFI=y"
+        else
+          echo "SKIP: ENABLE_NSS != 1, 本次为纯 honk 固件"
+        fi
         # diy-part2 落盘的自定义文件必须都在
         for f in \
           package/base-files/files/etc/uci-defaults/97-empty-root-password \
           package/base-files/files/etc/uci-defaults/96-apk-repos \
           package/base-files/files/etc/uci-defaults/95-timezone-singapore \
           package/base-files/files/etc/uci-defaults/94-anon-mount \
+          package/base-files/files/etc/uci-defaults/93-luci-menu-refresh \
+          package/base-files/files/etc/uci-defaults/92-dllkids-feed \
           package/base-files/files/etc/hotplug.d/block/50-ntfs3-mount \
-          package/base-files/files/etc/apk/repositories.d/distfeeds.list ; do
+          package/base-files/files/etc/apk/repositories.d/distfeeds.list \
+          package/base-files/files/etc/apk/repositories.d/customfeeds.list \
+          package/base-files/files/etc/apk/keys/dllkids-feed.pub.pem ; do
           if [ -f "$f" ]; then echo "OK: $f"; else echo "FAIL: $f 缺失"; fail=1; fi
         done
         # LAN IP / hostname 已改
@@ -228,9 +260,22 @@ jobs:
       run: |
         cd openwrt
         mkdir -p ../firmware
-        # 只保留 RE-SS-01 相关固件 + honk 包, 避免 artifact 过大
-        find bin/targets/qualcommax/ipq60xx/ -type f \( -name "*re-ss-01*" -o -name "*.manifest" -o -name "config.buildinfo" \) -exec cp -v {} ../firmware/ \;
-        # 打包 honk 的 ipk/apks (snapshot 默认是 apk; apk 文件名是 honk-<ver>-r1.apk, 用连字符)
+        # 命名: <固件名>-<设备型号>-v<版本号>-<编译日期YYYYMMDD><原后缀>
+        #   例: NatserverWrt-RE-SS-01-v1.0-20261227-squashfs-sysupgrade.bin
+        PREFIX="${FW_NAME}-${DEVICE}-v${FW_VERSION}-${{ needs.check.outputs.date }}"
+        echo "固件命名前缀: $PREFIX"
+        # RE-SS-01 固件统一改名 (sysupgrade / factory / initramfs / manifest 一次覆盖)
+        for f in bin/targets/qualcommax/ipq60xx/*re-ss-01*; do
+          [ -e "$f" ] || continue
+          base=$(basename "$f")
+          # 去掉上游前缀 (...-jdcloud_re-ss-01), 保留 -squashfs-… / -initramfs-… / .manifest
+          rest="${base#*re-ss-01}"
+          cp -v "$f" "../firmware/${PREFIX}${rest}"
+        done
+        # 构建信息 (含完整 .config, 便于复现)
+        [ -f bin/targets/qualcommax/ipq60xx/config.buildinfo ] && \
+          cp -v bin/targets/qualcommax/ipq60xx/config.buildinfo "../firmware/${PREFIX}-config.buildinfo" || true
+        # honk 相关 apk (honk-<ver>.apk / luci-app-honk-*.apk / v2ray-geo*.apk)
         find bin/packages/ -type f \( -name "honk-*" -o -name "luci-app-honk-*" -o -name "luci-i18n-honk-*" -o -name "v2ray-geo*" \) 2>/dev/null -exec cp -v {} ../firmware/ \; || true
         ls -lh ../firmware/
 
@@ -238,7 +283,7 @@ jobs:
       uses: actions/upload-artifact@v4
       if: env.BUILD_STATUS == 'success'
       with:
-        name: fanchmwrt-re-ss-01-honk-2611
+        name: ${{ env.FW_NAME }}-${{ env.DEVICE }}-v${{ env.FW_VERSION }}-${{ needs.check.outputs.date }}
         path: firmware/*
 
     - name: 发布到 Release
@@ -246,12 +291,14 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         tag_name: ${{ needs.check.outputs.tag }}
-        name: RE-SS-01 + honk ${{ needs.check.outputs.tag }} (26.11 内核6.18, 内置honk, 12M内核)
+        name: ${{ env.FW_NAME }} v${{ env.FW_VERSION }} · RE-SS-01 · ${{ needs.check.outputs.date }} (26.11 内核6.18 + honk, 12M内核)
         target_commitish: ${{ github.sha }}
         files: firmware/*
         body: |
           JDCloud RE-SS-01 (AX1800 Pro) 一体固件, 基于 fanchmwrt-snapshot 26.11 (kernel 6.18)。
           代理引擎已由 dae/daed 换成 **honk** (dae 的 Rust 重写版), 内置 LuCI 管理页与 doona 面板, 开箱即用。
+
+          版本: **${{ env.FW_NAME }} v${{ env.FW_VERSION }}** | 设备: RE-SS-01 | 编译日期: ${{ needs.check.outputs.date }}
 
           上游同步: fanchmwrt/fanchmwrt-snapshot@${{ needs.check.outputs.upstream }} (分支 fanchmwrt-26.11)
 
@@ -265,6 +312,8 @@ jobs:
           - **依赖补齐**: kmod-nft-queue、kmod-sched-bpf、kmod-veth、sqlite3-cli、coreutils-stat、usign、jsonfilter、v2ray-geoip/geosite
           - **分区不变**: RE-SS-01 内核分区 12 MiB (KERNEL_SIZE 12288k), rootfs 300 MiB
           - **2026-12 追加**: UniShare 网络共享 (Samba+WebDAV)、openssh-sftp-server、NTFS(ntfs3) 中文名挂载、apk 官方源、root 空密码、新加坡时区
+          - **第三方源**: 预置 dllkids 源 (down.dllkids.xyz, 25.12/aarch64_cortex-a53) + ECDSA 公钥, 刷完机在「软件包」里刷新即可直接装, 无需再跑一键脚本
+          - **NSS 加速 (可开)**: 移植 Qualcomm NSS Wi-Fi 数据面卸载 (源: openwrt-ppe-nss); 有线侧的 PPE 硬件卸载随内核 6.18 已自带。**默认关闭** (`nss-wifi.general.offload=0`), 与 honk 共存优先; 要硬件加速时 `uci set nss-wifi.general.offload='1'` 并重启 —— 注意此时 honk 对被卸载的流失效 (架构互斥)
           - **基础定制**: LAN 192.168.3.3、主机名 RE-SS-01、dnsmasq-full
 
           ## 刷机说明
