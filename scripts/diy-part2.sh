@@ -28,8 +28,12 @@ if ! grep -q '$(VERSION_DIST),NatserverWrt)' include/version.mk; then
 fi
 
 # 4. 固件版本描述 (LuCI 概览/登录窗口的 Firmware Version)
+#    版本号取自工作流 env FW_VERSION (默认 1.0); 本地无该变量时回落 1.0
+FWVER="${FW_VERSION:-1.0}"
 if [ -f package/base-files/files/etc/openwrt_release ]; then
-  echo "DISTRIB_DESCRIPTION='NatserverWrt snapshot + honk (RE-SS-01)'" >> package/base-files/files/etc/openwrt_release
+  # 追加到文件末尾, 覆盖上游模板里 %D/%V 展开出的同名行 (同名变量后者生效)
+  echo "DISTRIB_DESCRIPTION='NatserverWrt ${FWVER} RE-SS-01 (honk, snapshot)'" >> package/base-files/files/etc/openwrt_release
+  echo "DISTRIB_RELEASE='${FWVER}'" >> package/base-files/files/etc/openwrt_release
 fi
 
 # 4. 确认 honk 源码已就位 (diy-part1 从 kenzok8/small 复制 honk + luci-app-honk 到 package/)
@@ -206,14 +210,98 @@ EOS
 chmod 755 "$BF/etc/uci-defaults/94-anon-mount"
 echo "OK: NTFS(ntfs3) 挂载脚本 + 自动挂载已写入"
 
+# --- 8e. dllkids 第三方软件源 (开箱即用, 无需再跑一键脚本) ---
+# 对应官方一键脚本: wget -qO- https://down.dllkids.xyz/openwrt-feed/openwrt-feed-setup.sh | sh
+# 该脚本在 apk 系统上做的事: 把 ECDSA 公钥装到 /etc/apk/keys/ + 写源到
+# /etc/apk/repositories.d/customfeeds.list。这里直接把结果烘进固件, 刷完机在
+# LuCI「软件包」里刷新(或 apk update)即可直接装, 不用再联网跑那个脚本。
+# 源目录: 25.12 (apk-tools v3 对应线) / aarch64_cortex-a53 (本机架构)。
+mkdir -p "$BF/etc/apk/keys"
+cat > "$BF/etc/apk/keys/dllkids-feed.pub.pem" <<'EOS'
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwTKjlQgSu4H+uwQt5PlHsFsxMehB
+JVXQOIgHzb6TOgvxY6nhY+e9SDWguPidN9V1o/6INgP/KT+yNvZo6ArTtg==
+-----END PUBLIC KEY-----
+EOS
+chmod 644 "$BF/etc/apk/keys/dllkids-feed.pub.pem"
+cat > "$BF/etc/apk/repositories.d/customfeeds.list" <<'EOS'
+https://down.dllkids.xyz/openwrt-feed/25.12/aarch64_cortex-a53/packages.adb
+EOS
+# 兜底: 开机再写一次 (兼容单文件式 repositories 布局)
+cat > "$BF/etc/uci-defaults/92-dllkids-feed" <<'EOS'
+#!/bin/sh
+mkdir -p /etc/apk/keys
+if [ ! -f /etc/apk/keys/dllkids-feed.pub.pem ]; then
+	cat > /etc/apk/keys/dllkids-feed.pub.pem <<'KEY'
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwTKjlQgSu4H+uwQt5PlHsFsxMehB
+JVXQOIgHzb6TOgvxY6nhY+e9SDWguPidN9V1o/6INgP/KT+yNvZo6ArTtg==
+-----END PUBLIC KEY-----
+KEY
+	chmod 644 /etc/apk/keys/dllkids-feed.pub.pem
+fi
+LINE="https://down.dllkids.xyz/openwrt-feed/25.12/aarch64_cortex-a53/packages.adb"
+F=/etc/apk/repositories.d/customfeeds.list
+mkdir -p "$(dirname "$F")"
+grep -qF "$LINE" "$F" 2>/dev/null || echo "$LINE" >> "$F"
+exit 0
+EOS
+chmod 755 "$BF/etc/uci-defaults/92-dllkids-feed"
+echo "OK: dllkids 源 + ECDSA 公钥已写入"
+
+# --- 8f. LuCI 菜单缓存刷新 (修复内置 Lua 应用「已安装但无面板」) ---
+# 内置在固件里的 luci 包不会执行 luci.mk 自动生成的 postinst, 首次开机时
+# /tmp/luci-indexcache 可能不含该应用 -> 表现为「软件包里显示已安装, 但菜单里没有」;
+# 卸载重装会触发 postinst (rm /tmp/luci-indexcache* + rpcd reload) 才出现。
+# 这里在开机后做同样的动作, 让 luci-app-unishare 之类开箱即有面板。
+cat > "$BF/etc/uci-defaults/93-luci-menu-refresh" <<'EOS'
+#!/bin/sh
+# 复刻 luci.mk postinst: 清菜单索引缓存 + 重载 rpcd/uhttpd
+rm -f /tmp/luci-indexcache* 2>/dev/null
+rm -rf /tmp/luci-modulecache 2>/dev/null
+/etc/init.d/rpcd reload 2>/dev/null
+/etc/init.d/uhttpd restart 2>/dev/null
+# 有些主题/组件会在开机早期就生成一次索引, 再延迟清一次确保干净
+( sleep 45
+  rm -f /tmp/luci-indexcache* 2>/dev/null
+  rm -rf /tmp/luci-modulecache 2>/dev/null
+  /etc/init.d/rpcd reload 2>/dev/null
+  /etc/init.d/uhttpd restart 2>/dev/null ) >/dev/null 2>&1 &
+exit 0
+EOS
+chmod 755 "$BF/etc/uci-defaults/93-luci-menu-refresh"
+echo "OK: LuCI 菜单缓存刷新脚本已写入"
+
+# --- 8g. NSS Wi-Fi offload 默认关闭 (与 honk 互斥) ---
+# NSS 硬件 offload 会把已建立的转发流绕开 Linux 数据面, honk 的 eBPF 透明代理就看不到
+# 这些连接了。所以默认关掉 (honk 开箱即用); 想要硬件加速时:
+#   uci set nss-wifi.general.offload='1'; uci commit nss-wifi; reboot
+# 注意: 一开加速, honk 对被卸载的流即失效 (二者架构互斥)。
+cat > "$BF/etc/uci-defaults/91-nss-wifi-offload-off" <<'EOS'
+#!/bin/sh
+# 只在装了 nss-wifi 包时生效 (否则 /etc/config/nss-wifi 不存在)
+[ -f /etc/config/nss-wifi ] || exit 0
+uci -q set nss-wifi.general.offload='0'
+uci -q set nss-wifi.general.firmware='12.5'
+uci -q commit nss-wifi 2>/dev/null
+exit 0
+EOS
+chmod 755 "$BF/etc/uci-defaults/91-nss-wifi-offload-off"
+echo "OK: NSS offload 默认关闭 (honk 优先) 已写入"
+
 # 校验落盘
 for f in \
   "$BF/etc/uci-defaults/97-empty-root-password" \
   "$BF/etc/uci-defaults/96-apk-repos" \
   "$BF/etc/uci-defaults/95-timezone-singapore" \
   "$BF/etc/uci-defaults/94-anon-mount" \
+  "$BF/etc/uci-defaults/93-luci-menu-refresh" \
+  "$BF/etc/uci-defaults/92-dllkids-feed" \
+  "$BF/etc/uci-defaults/91-nss-wifi-offload-off" \
   "$BF/etc/hotplug.d/block/50-ntfs3-mount" \
-  "$BF/etc/apk/repositories.d/distfeeds.list" ; do
+  "$BF/etc/apk/repositories.d/distfeeds.list" \
+  "$BF/etc/apk/repositories.d/customfeeds.list" \
+  "$BF/etc/apk/keys/dllkids-feed.pub.pem" ; do
   [ -f "$f" ] || { echo "ERROR: $f 缺失" >&2; exit 1; }
 done
 echo "OK: 追加定制文件全部就位"
@@ -223,5 +311,67 @@ for d in package/luci-app-unishare package/unishare package/webdav2; do
   [ -d "$d" ] || { echo "ERROR: $d 缺失 (diy-part1 克隆失败?)" >&2; exit 1; }
 done
 echo "OK: luci-app-unishare / unishare / webdav2 源码就位"
+
+# ============================================================
+# 9. NSS (Qualcomm Network Subsystem) Wi-Fi 数据面卸载 —— 硬移植
+# ============================================================
+# 平台现实:
+#   - 有线转发/NAT 的硬件卸载在 openwrt main(内核6.18) 里已经叫 PPE (qca_ppe),
+#     本树(继承 main) 已自带 0951~0956 等补丁, 不需要移植;
+#   - 厂商老 NSS 栈(qca-nss-drv/ECM/NSS qdisc) 作者已归档, 不再进镜像。
+# 这里移植的是 "NSS Wi-Fi 系列" —— 让 SoC 的 Wi-Fi 数据面跑在 NSS 核上。
+# 源树: JuliusBairaktaris/openwrt-ppe-nss (branch ppe-nss), 明确支持 jdcloud_re-ss-01。
+# 搬运内容 (build 时 clone 源树后复制, 保证内容精确、可随上游更新):
+#   - package/kernel/nss-wifi-drv                      (NSS 固件主机驱动, GPL-2.0)
+#   - package/kernel/mac80211/patches/nss-wifi         (ath11k/mac80211 交接给 NSS, 30 个补丁)
+#   - target/.../files/drivers/net/ethernet/{qualcomm,stmicro} + pcs/pcs-qca-uniphy.c
+#                                                      (qca_edma/qca_ppe/uniphy 的 NSS 共享覆盖)
+#   - target/.../files/arch/arm64/boot/dts/qcom/ipq6018-nss.dtsi   (NSS 设备树节点)
+#   - dts/ipq6000-re-ss-01.dts 加一行 #include "ipq6018-nss.dtsi"
+# 关闭方式: 工作流 env ENABLE_NSS=0 即跳过本段 (honk 固件不受影响)。
+if [ "${ENABLE_NSS:-1}" = "1" ]; then
+  echo "===== 移植 NSS (Wi-Fi 数据面卸载) ====="
+  NSS_TREE=/tmp/ppe-nss-src
+  rm -rf "$NSS_TREE"
+  if git clone --depth 1 -b ppe-nss https://github.com/JuliusBairaktaris/openwrt-ppe-nss.git "$NSS_TREE"; then
+    # 1) NSS 固件主机驱动包
+    rm -rf package/kernel/nss-wifi-drv
+    cp -r "$NSS_TREE/package/kernel/nss-wifi-drv" package/kernel/
+    # 2) mac80211/ath11k 的 nss-wifi 补丁
+    mkdir -p package/kernel/mac80211/patches
+    rm -rf package/kernel/mac80211/patches/nss-wifi
+    cp -r "$NSS_TREE/package/kernel/mac80211/patches/nss-wifi" package/kernel/mac80211/patches/
+    # 3) qca_edma/qca_ppe/uniphy 驱动覆盖 (整目录合并)
+    for d in drivers/net/ethernet drivers/net/pcs; do
+      mkdir -p "target/linux/qualcommax/files/$d"
+      cp -r "$NSS_TREE/target/linux/qualcommax/files/$d/." "target/linux/qualcommax/files/$d/"
+    done
+    # 4) NSS 设备树节点
+    mkdir -p target/linux/qualcommax/files/arch/arm64/boot/dts/qcom
+    cp -f "$NSS_TREE/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq6018-nss.dtsi" \
+          target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/
+    # 5) RE-SS-01 dts 引用 NSS 节点 (插在 ipq6018-512m.dtsi 之后, 与上游一致; 幂等)
+    DTS=target/linux/qualcommax/dts/ipq6000-re-ss-01.dts
+    if [ -f "$DTS" ] && ! grep -q 'ipq6018-nss.dtsi' "$DTS"; then
+      sed -i 's|^#include "ipq6018-512m.dtsi"$|#include "ipq6018-512m.dtsi"\n#include "ipq6018-nss.dtsi"|' "$DTS"
+    fi
+    rm -rf "$NSS_TREE"
+  else
+    echo "ERROR: 克隆 openwrt-ppe-nss 失败 (网络?)" >&2
+    exit 1
+  fi
+  # 落盘校验
+  for f in \
+    package/kernel/nss-wifi-drv/Makefile \
+    package/kernel/mac80211/patches/nss-wifi/900-ath11k-describe-the-data-path-rings-to-the-NSS-firmware.patch \
+    target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq6018-nss.dtsi ; do
+    [ -f "$f" ] || { echo "ERROR: NSS 移植缺文件: $f" >&2; exit 1; }
+  done
+  grep -q 'ipq6018-nss.dtsi' target/linux/qualcommax/dts/ipq6000-re-ss-01.dts \
+    || { echo "ERROR: RE-SS-01 dts 未引用 ipq6018-nss.dtsi" >&2; exit 1; }
+  echo "OK: NSS (Wi-Fi 数据面卸载) 源码已移植"
+else
+  echo "SKIP: ENABLE_NSS != 1, 跳过 NSS 移植 (honk 固件不受影响)"
+fi
 
 echo "diy-part2 done"
