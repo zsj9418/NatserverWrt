@@ -6,13 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       enable_dockerman:
-        description: '把 Docker 引擎 (dockerd) + luci-app-dockerman 编进固件 (体积/编译时间明显增加, 根分区扩到 1G)'
+        description: '把 Docker 引擎 (dockerd) + luci-app-dockerman 编进固件 (体积/编译时间明显增加; 数据目录 /opt/docker, 建议挂外部存储)'
         type: boolean
         default: false
   # 每天检查一次上游是否有新提交 (UTC 00:20 = 北京 08:20); 无更新时 check 直接跳过, 不会构建
   # 本仓库 push 不触发任何构建; 构建时自动克隆上游最新源码 (同步在构建内完成)
- # schedule:
-  #  - cron: '20 0 * * *'
+  schedule:
+    - cron: '20 0 * * *'
   # 构建成功自动创建 Release, tag 形如 v20260925-abc1234 (日期+上游短SHA, 同上游版本自动去重)
 
 env:
@@ -31,7 +31,12 @@ env:
   FW_NAME: NatserverWrt
   DEVICE: RE-SS-01
   # NSS (Qualcomm NSS) Wi-Fi 数据面卸载移植开关: =1 移植 (源树 openwrt-ppe-nss), =0 跳过
-  ENABLE_NSS: "1"
+  # 默认 0。原因: Wi-Fi 侧 NSS 卸载要真正跑起来, 除了 mac80211 补丁, 还需要 ppe-nss
+  # 的内核 dts/时钟补丁 (0918/0919 使能 NSS 时钟, 0145/0147/0148 uniphy/CMN-PLL,
+  # ipq6018-ess.dtsi 覆盖), 这些与 fanchmwrt 自己的 qualcommax 补丁大量重叠, 属内核
+  # 移植范畴, 不是本 wrapper 能可靠完成的。只移植 mac80211 半套, 要么在 DTB/驱动
+  # 编译阶段失败, 要么编出来 NSS 也起不来 (时钟没使能)。设 1 可做实验 (见 diy-part2 第9段)。
+  ENABLE_NSS: "0"
 
 permissions:
   contents: write
@@ -216,9 +221,10 @@ jobs:
         for d in package/luci-app-unishare package/unishare package/webdav2; do
           if [ -d "$d" ]; then echo "OK: $d"; else echo "FAIL: $d 缺失"; fail=1; fi
         done
-        # ===== NSS 移植 (ENABLE_NSS=1 时) =====
-        if [ "${ENABLE_NSS:-1}" = "1" ]; then
-          for d in package/kernel/nss-wifi-drv package/kernel/mac80211/patches/nss-wifi; do
+        # ===== NSS 移植 (ENABLE_NSS=1 时; 默认 0 = 纯 honk 固件) =====
+        if [ "${ENABLE_NSS:-0}" = "1" ]; then
+          for d in package/kernel/nss-wifi-drv package/kernel/mac80211/patches/nss-wifi \
+                   package/kernel/mac80211/patches/subsys package/kernel/mac80211/patches/ath11k; do
             if [ -d "$d" ]; then echo "OK: $d"; else echo "FAIL: $d 缺失"; fail=1; fi
           done
           f=target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq6018-nss.dtsi
@@ -226,6 +232,13 @@ jobs:
           grep -q 'ipq6018-nss.dtsi' target/linux/qualcommax/dts/ipq6000-re-ss-01.dts \
             && echo "OK: RE-SS-01 dts 引用 ipq6018-nss.dtsi" \
             || { echo "FAIL: RE-SS-01 dts 未引用 ipq6018-nss.dtsi"; fail=1; }
+          # mac80211 的 NSS 钩子 (diy-part2 用 nss-mac80211-patch.py 注入)
+          grep -q 'config ATH11K_NSS_WIFI' package/kernel/mac80211/ath.mk \
+            && echo "OK: ath.mk 定义 CONFIG_ATH11K_NSS_WIFI" \
+            || { echo "FAIL: ath.mk 未定义 CONFIG_ATH11K_NSS_WIFI"; fail=1; }
+          grep -q 'PATCH_DIR)/nss-wifi' package/kernel/mac80211/Makefile \
+            && echo "OK: mac80211 Makefile 接入 nss-wifi 补丁" \
+            || { echo "FAIL: mac80211 Makefile 未接入 nss-wifi 补丁"; fail=1; }
           check "^CONFIG_PACKAGE_kmod-nss-wifi-drv=y"
           check "^CONFIG_ATH11K_NSS_WIFI=y"
         else
@@ -253,8 +266,9 @@ jobs:
             check "^CONFIG_KERNEL_SECCOMP=y"
             check "^CONFIG_KERNEL_SECCOMP_FILTER=y"
             check "^CONFIG_KERNEL_POSIX_MQUEUE=y"
-            # 根分区扩容 (Docker 引擎 ~180MB + 镜像)
-            check "^CONFIG_TARGET_ROOTFS_PARTSIZE=1024"
+            # 注: 不校验 ROOTFS_PARTSIZE —— 本机 eMMC 镜像走 Device/EmmcImage,
+            # 不设 USES_ROOTFS_PART, CONFIG_TARGET_ROOTFS_PARTSIZE 对 eMMC 无效,
+            # 分区大小由 U-Boot/GPT 固定 (写它会被 Kconfig 丢弃, 校验必假失败)。
             # 面板源码 (diy-part1 从 lisaac 克隆)
             for d in package/luci-app-dockerman package/luci-lib-docker; do
               if [ -d "$d" ]; then echo "OK: $d"; else echo "FAIL: $d 缺失"; fail=1; fi
@@ -369,8 +383,8 @@ jobs:
           - **分区不变**: RE-SS-01 内核分区 12 MiB (KERNEL_SIZE 12288k), rootfs 300 MiB
           - **2026-12 追加**: UniShare 网络共享 (Samba+WebDAV)、openssh-sftp-server、NTFS(ntfs3) 中文名挂载、apk 官方源、root 空密码、新加坡时区
           - **第三方源**: 预置 dllkids 源 (down.dllkids.xyz, 25.12/aarch64_cortex-a53) + ECDSA 公钥, 刷完机在「软件包」里刷新即可直接装, 无需再跑一键脚本
-          - **NSS 加速 (可开)**: 移植 Qualcomm NSS Wi-Fi 数据面卸载 (源: openwrt-ppe-nss); 有线侧的 PPE 硬件卸载随内核 6.18 已自带。**默认关闭** (`nss-wifi.general.offload=0`), 与 honk 共存优先; 要硬件加速时 `uci set nss-wifi.general.offload='1'` 并重启 —— 注意此时 honk 对被卸载的流失效 (架构互斥)
-          - **Docker (本次构建: ${{ inputs.enable_dockerman && '已包含' || '未包含' }})**: 勾选 `enable_dockerman` 时编入 Docker 引擎 (dockerd/containerd/runc) + `luci-app-dockerman` 面板; 根分区扩到 1G, 数据目录 `/opt/docker`, 默认不自动启动 (LuCI「Docker」页手动启停)。注意: Docker 网络与 honk 透明代理可能有交集, 建议二者不要同时对同一流量生效
+          - **NSS 加速**: 本次**未启用** Wi-Fi 侧 NSS 数据面卸载 (workflow env `ENABLE_NSS=0`)。有线转发/NAT 的 PPE 硬件卸载随内核 6.18 已自带, 不受影响。Wi-Fi 侧 NSS 要真正跑起来, 除 mac80211 补丁外还需移植 openwrt-ppe-nss 的内核 dts/时钟补丁 (属内核移植, 非本 wrapper 能可靠完成), 故默认关闭 —— 详见仓库说明
+          - **Docker (本次构建: ${{ inputs.enable_dockerman && '已包含' || '未包含' }})**: 勾选 `enable_dockerman` 时编入 Docker 引擎 (dockerd/containerd/runc) + `luci-app-dockerman` 面板; 数据目录 `/opt/docker` (eMMC overlay, 持久), 默认不自动启动 (LuCI「Docker」页手动启停)。镜像占空间大, 建议把外部存储挂到 `/opt/docker` (eMMC rootfs 分区大小固定, 不能靠 CONFIG_TARGET_ROOTFS_PARTSIZE 扩容)。注意: Docker 网络与 honk 透明代理可能有交集, 建议二者不要同时对同一流量生效
           - **基础定制**: LAN 192.168.3.3、主机名 RE-SS-01、dnsmasq-full
 
           ## 刷机说明
