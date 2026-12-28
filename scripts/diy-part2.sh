@@ -3,6 +3,9 @@
 # 工作流调用位置: openwrt/ 目录下
 # 主要做: 主机名、IP、版本标识等轻量定制, 不动内核
 
+# 本脚本所在目录 (工作流从 openwrt/ 下以 ../scripts/diy-part2.sh 调用)
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+
 echo "===== 构建目标确认 ====="
 echo "branch: $(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 echo "commit: $(git log -1 --format='%h %s' 2>/dev/null || echo unknown)"
@@ -313,7 +316,7 @@ done
 echo "OK: luci-app-unishare / unishare / webdav2 源码就位"
 
 # ============================================================
-# 9. NSS (Qualcomm Network Subsystem) Wi-Fi 数据面卸载 —— 硬移植
+# 9. NSS (Qualcomm Network Subsystem) Wi-Fi 数据面卸载 —— 实验性硬移植 (默认关闭)
 # ============================================================
 # 平台现实:
 #   - 有线转发/NAT 的硬件卸载在 openwrt main(内核6.18) 里已经叫 PPE (qca_ppe),
@@ -321,15 +324,24 @@ echo "OK: luci-app-unishare / unishare / webdav2 源码就位"
 #   - 厂商老 NSS 栈(qca-nss-drv/ECM/NSS qdisc) 作者已归档, 不再进镜像。
 # 这里移植的是 "NSS Wi-Fi 系列" —— 让 SoC 的 Wi-Fi 数据面跑在 NSS 核上。
 # 源树: JuliusBairaktaris/openwrt-ppe-nss (branch ppe-nss), 明确支持 jdcloud_re-ss-01。
+#
+# ⚠ 默认关闭 (workflow env ENABLE_NSS=0)。原因: 一个能真正*跑起来*的 Wi-Fi NSS 卸载,
+#   除 mac80211 补丁外还必须带上 ppe-nss 的内核 dts/时钟补丁 (0918/0919 使能 NSS 时钟,
+#   0145/0147/0148 uniphy/CMN-PLL, 以及 ipq6018-ess.dtsi 覆盖)。这些补丁与 fanchmwrt
+#   自己的 qualcommax 补丁大量重叠, 属内核移植范畴, 不是本 wrapper 能可靠完成的。
+#   本段只搬了 mac80211 半套 + 驱动/DTB 覆盖, 所以要么在 DTB/驱动编译阶段失败, 要么
+#   编出来 NSS 也起不来 (时钟没使能)。故仅作实验路径保留, 置 ENABLE_NSS=1 才执行。
+#
 # 搬运内容 (build 时 clone 源树后复制, 保证内容精确、可随上游更新):
 #   - package/kernel/nss-wifi-drv                      (NSS 固件主机驱动, GPL-2.0)
-#   - package/kernel/mac80211/patches/nss-wifi         (ath11k/mac80211 交接给 NSS, 30 个补丁)
-#   - target/.../files/drivers/net/ethernet/{qualcomm,stmicro} + pcs/pcs-qca-uniphy.c
-#                                                      (qca_edma/qca_ppe/uniphy 的 NSS 共享覆盖)
+#   - package/kernel/mac80211/patches/nss-wifi         (ath11k/mac80211 交接给 NSS)
+#   - mac80211 的 subsys/ 与 ath11k/ 补丁目录 (用 ppe-nss 的替换, 见 step 2b 说明)
+#   - target/.../files/drivers/net/ethernet + pcs     (qca_edma/qca_ppe/uniphy 覆盖)
 #   - target/.../files/arch/arm64/boot/dts/qcom/ipq6018-nss.dtsi   (NSS 设备树节点)
 #   - dts/ipq6000-re-ss-01.dts 加一行 #include "ipq6018-nss.dtsi"
-# 关闭方式: 工作流 env ENABLE_NSS=0 即跳过本段 (honk 固件不受影响)。
-if [ "${ENABLE_NSS:-1}" = "1" ]; then
+# 已知残余风险: step 3 会用 ppe-nss 的驱动覆盖本树 (经 0951~0953 补丁带入) 自有的
+#   qca_edma/qca_ppe/uniphy —— 若与 6.18 内核 API 不合, 可能编译失败或影响有线网。
+if [ "${ENABLE_NSS:-0}" = "1" ]; then
   echo "===== 移植 NSS (Wi-Fi 数据面卸载) ====="
   NSS_TREE=/tmp/ppe-nss-src
   rm -rf "$NSS_TREE"
@@ -341,6 +353,16 @@ if [ "${ENABLE_NSS:-1}" = "1" ]; then
     mkdir -p package/kernel/mac80211/patches
     rm -rf package/kernel/mac80211/patches/nss-wifi
     cp -r "$NSS_TREE/package/kernel/mac80211/patches/nss-wifi" package/kernel/mac80211/patches/
+    # 2b) 用 ppe-nss 的 subsys/ 与 ath11k/ 补丁目录 *替换* fanchmwrt 的。
+    #     nss-wifi 补丁建立在这两套之上: 它们先往 include/net/mac80211.h 加
+    #     IEEE80211_HW_* 标志、往 ath11k mac.c/wmi.c 加 NSS 交接上下文。
+    #     只叠 nss-wifi 会在 fanchmwrt 较老的上下文上 reject (实测 31 个里 6 个 hunk)。
+    #     build/ 目录保持 fanchmwrt 原样 —— 那是 kernel 6.18 的 backports 兼容层,
+    #     ppe-nss 的是给 kernel 7.3 的, 不能换 (换了会与 6.18 不兼容)。
+    for d in subsys ath11k; do
+      rm -rf "package/kernel/mac80211/patches/$d"
+      cp -r "$NSS_TREE/package/kernel/mac80211/patches/$d" "package/kernel/mac80211/patches/"
+    done
     # 3) qca_edma/qca_ppe/uniphy 驱动覆盖 (整目录合并)
     for d in drivers/net/ethernet drivers/net/pcs; do
       mkdir -p "target/linux/qualcommax/files/$d"
@@ -360,13 +382,23 @@ if [ "${ENABLE_NSS:-1}" = "1" ]; then
     echo "ERROR: 克隆 openwrt-ppe-nss 失败 (网络?)" >&2
     exit 1
   fi
+  # 6) 给 mac80211 注入 NSS 钩子: 定义 CONFIG_ATH11K_NSS_WIFI + 接入 nss-wifi 补丁目录。
+  #    只加 NSS 相关那几处, 不碰 fanchmwrt 与 ppe-nss 之间的其它漂移 (详见脚本内注释)。
+  python3 "$SELF_DIR/nss-mac80211-patch.py" . \
+    || { echo "ERROR: mac80211 NSS 钩子注入失败" >&2; exit 1; }
   # 落盘校验
   for f in \
     package/kernel/nss-wifi-drv/Makefile \
     package/kernel/mac80211/patches/nss-wifi/900-ath11k-describe-the-data-path-rings-to-the-NSS-firmware.patch \
+    package/kernel/mac80211/patches/subsys \
+    package/kernel/mac80211/patches/ath11k \
     target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq6018-nss.dtsi ; do
-    [ -f "$f" ] || { echo "ERROR: NSS 移植缺文件: $f" >&2; exit 1; }
+    [ -e "$f" ] || { echo "ERROR: NSS 移植缺文件: $f" >&2; exit 1; }
   done
+  grep -q 'config ATH11K_NSS_WIFI' package/kernel/mac80211/ath.mk \
+    || { echo "ERROR: ath.mk 未定义 CONFIG_ATH11K_NSS_WIFI" >&2; exit 1; }
+  grep -q 'PATCH_DIR)/nss-wifi' package/kernel/mac80211/Makefile \
+    || { echo "ERROR: mac80211 Makefile 未接入 nss-wifi 补丁目录" >&2; exit 1; }
   grep -q 'ipq6018-nss.dtsi' target/linux/qualcommax/dts/ipq6000-re-ss-01.dts \
     || { echo "ERROR: RE-SS-01 dts 未引用 ipq6018-nss.dtsi" >&2; exit 1; }
   echo "OK: NSS (Wi-Fi 数据面卸载) 源码已移植"
