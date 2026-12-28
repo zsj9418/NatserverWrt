@@ -40,7 +40,8 @@ fi
 # 平台现实: 有线转发/NAT 的硬件卸载在 openwrt main(内核6.18) 里已经叫 PPE (qca_ppe),
 # 本树已自带; 厂商老 NSS 栈(qca-nss-drv/ECM)已归档。这里这个 feed 只为拿
 # nss-firmware (NSS 固件) 及 nss-wifi-drv 的依赖。
-if [ "${ENABLE_NSS:-1}" = "1" ]; then
+# 仅在 ENABLE_NSS=1 时加入 (默认 0 = 纯 honk 固件, 不引这个 feed, 见 diy-part2 第9段)。
+if [ "${ENABLE_NSS:-0}" = "1" ]; then
   if ! grep -q "nss-packages" feeds.conf.default; then
     echo "src-git nss_packages https://github.com/JuliusBairaktaris/nss-packages.git;ppe-nss" >> feeds.conf.default
   fi
